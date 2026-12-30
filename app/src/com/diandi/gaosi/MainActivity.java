@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         FrameLayout root = new FrameLayout(this);
+        root.setFitsSystemWindows(true);
         root.setBackgroundColor(0xFF0D1117);
         TextView boot = new TextView(this);
         boot.setText("正在启动…");
@@ -88,7 +89,7 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
-        WebView.setWebContentsDebuggingEnabled(true);
+        WebView.setWebContentsDebuggingEnabled(false);
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -142,10 +143,23 @@ public class MainActivity extends Activity {
         return pending;
     }
 
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants){
+        super.onRequestPermissionsResult(code,names,grants);
+        if(code==908 && grants.length>0 && grants[0]==0)new Bridge(this).captureVideo();
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 907 && resultCode == RESULT_FIRST_USER) {
+            pushEvent("{\"type\":\"fallback\"}");
+            return;
+        }
         if (resultCode != RESULT_OK || data == null) return;
+        if (requestCode == 907) {
+            pushEvent("{\"type\":\"scan\",\"data\":" + data.getStringExtra("item") + "}");
+            return;
+        }
         Uri uri = data.getData();
         if (uri == null) return;
         if (requestCode != REQ_PICK && requestCode != REQ_CAPTURE) return;

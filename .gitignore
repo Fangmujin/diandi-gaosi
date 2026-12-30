@@ -7,6 +7,8 @@ native/hostrun2/
 dist/
 
 # build/ 里同时有「构建脚本源码」和「APK 产物」，只排产物、保留脚本
+build/ar/
+build/javac_args.txt
 build/*.apk
 build/classes/
 build/compiled/

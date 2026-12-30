@@ -23,7 +23,7 @@ struct SfmOptions {
   double max_reproj_error_px = 3.0;  // 三角化/过滤的重投影误差上限(像素)
   int max_track_views = 12;          // 单个 track 参与三角化的最大视角数
   // 平差
-  int ba_every = 2;                  // 每注册多少张图做一次全局 BA
+  int ba_every = 10;                  // 每注册多少张图做一次全局 BA
   int ba_max_iterations = 25;
   double ba_huber_px = 5.0;
   bool refine_intrinsics = true;

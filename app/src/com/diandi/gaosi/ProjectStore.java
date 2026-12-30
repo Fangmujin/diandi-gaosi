@@ -332,7 +332,7 @@ public final class ProjectStore {
     }
 
     /** 删掉一个项目的中间产物目录，返回实际释放的字节数 */
-    private static long cleanIntermediates(Context c, String id) {
+    static long cleanIntermediates(Context c, String id) {
         File d = dir(c, id);
         if (d == null || !isDirectChildOfRoot(c, d) || !d.isDirectory()) return 0;
         long freed = 0;

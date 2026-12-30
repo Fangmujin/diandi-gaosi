@@ -20,6 +20,9 @@
 #include <vector>
 
 #include <opencv2/core.hpp>
+#include <opencv2/calib3d.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include "colmap_io.h"
 #include "feature_extract.h"
@@ -87,6 +90,9 @@ int main(int argc, char** argv) {
   int max_size = 1600;
   int overlap = 5;
   int max_features = 2048;
+  // Limit sustained CPU pressure, but avoid serializing short SIFT/BF workloads.
+  cv::setNumThreads(std::max(1,std::min(4,cv::getNumberOfCPUs())));
+  bool rectify = false;
   bool exhaustive = false;
   bool write_txt = false;
   bool verbose = false;
@@ -107,6 +113,8 @@ int main(int argc, char** argv) {
       overlap = std::atoi(next().c_str());
     } else if (a == "--features") {
       max_features = std::atoi(next().c_str());
+    } else if (a == "--rectify-training-copy") {
+      rectify = true;
     } else if (a == "--exhaustive") {
       exhaustive = true;
     } else if (a == "--txt") {
@@ -273,6 +281,39 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Only called on the private disposable training copy. Keep original imports intact.
+  if (rectify) for (auto& cam : scene.cameras) {
+    double radius = std::hypot(std::max(cam.cx,cam.width-cam.cx),
+                               std::max(cam.cy,cam.height-cam.cy)) / cam.f;
+    double shift = std::abs(cam.k1) * radius * radius * radius * cam.f * cam.out_scale;
+    if (shift < 0.5) continue;
+    if (!(radius > 0 && radius < 5) || 1 + 3 * cam.k1 * radius * radius < 0.3 ||
+        shift > 0.15 * std::max(cam.out_width,cam.out_height)) {
+      emitEvent("error", "unstable radial calibration");
+      return 7;
+    }
+    double s = cam.out_scale;
+    cv::Mat K = (cv::Mat_<double>(3,3) << cam.f*s,0,cam.cx*s,0,cam.f*s,cam.cy*s,0,0,1);
+    cv::Mat D = (cv::Mat_<double>(1,4) << cam.k1,0,0,0);
+    cv::Size size(cam.out_width, cam.out_height);
+    cv::Mat newK = cv::getOptimalNewCameraMatrix(K,D,size,0,size);
+    double f = std::max(newK.at<double>(0,0),newK.at<double>(1,1));
+    newK.at<double>(0,0) = newK.at<double>(1,1) = f;
+    cv::Mat mx,my;
+    cv::initUndistortRectifyMap(K,D,cv::Mat(),newK,size,CV_16SC2,mx,my);
+    for (auto& im : scene.images) if (im.registered && im.camera_id == cam.camera_id) {
+      auto path = paths.at(im.image_id-1);
+      cv::Mat src = cv::imread(path), dst;
+      if (src.empty()) return 8;
+      cv::remap(src,dst,mx,my,cv::INTER_LINEAR,cv::BORDER_REPLICATE);
+      if (!cv::imwrite(path,dst,{cv::IMWRITE_JPEG_QUALITY,97})) return 8;
+      for (auto& uv : im.points2D) {
+        auto xy = iii_sfm::undistortNormalized(cam,uv);
+        uv = (xy*f + Eigen::Vector2d(newK.at<double>(0,2),newK.at<double>(1,2)))/s;
+      }
+    }
+    cam.f=f/s; cam.cx=newK.at<double>(0,2)/s; cam.cy=newK.at<double>(1,2)/s; cam.k1=0;
+  }
   // ---- 写出 ----
   if (!iii_sfm::writeColmapBinary(out_dir, scene, &err)) {
     emitEvent("error", err);

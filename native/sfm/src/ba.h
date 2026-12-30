@@ -5,6 +5,7 @@
 namespace iii_sfm {
 
 struct BAOptions {
+  std::vector<bool> active; // Empty for global BA. Other poses anchor the local solve.
   int max_iterations = 25;
   double huber_delta_px = 5.0;   // Huber 损失阈值(像素, 处理分辨率下)
   bool refine_intrinsics = true; // 是否优化 f/cx/cy/k1

@@ -149,9 +149,13 @@ public final class PipelineManager {
         p.shDegree = fine ? 3 : 1;
         p.refineEvery = fine ? 200 : 100;
         p.growthStopIter = fine ? 10000 : 4000;
-        p.exportEvery = fine ? 3000 : 2000;
+        if ("fast".equals(quality)) {
+            p.frames=28; p.maxSize=960; p.maxResolution=720; p.totalSteps=3000;
+            p.maxSplats=450000; p.overlap=6; p.growthStopIter=1800;
+        }
+        p.exportEvery = p.totalSteps;
         p.seed = 42;
-        p.nominalSec = fine ? 8100L : 1950L;
+        p.nominalSec = fine ? 8100L : ("fast".equals(quality)? 975L : 1950L);
         // 正则参数两档相同（依据见字段注释：雾团不随步数变差，两套独立口径已确认）。
         // 回退档 1e-6 —— 注意这不是免费的，别当成保守选项：
         //   收益：p50 由 −52% 收窄到 −15%，loss 由 −2.4% 收窄到 −0.4%，splats 由 −25% 收窄到 −5%（即主体少削 37 个百分点）。
@@ -450,8 +454,37 @@ public final class PipelineManager {
         this.params = paramsFor(quality);
     }
 
+    private boolean filter;
+    private final JSONObject metrics = new JSONObject();
+    private long mark;
+    private int registeredViews;
+    private volatile Process running;
+    private volatile boolean thermalHold;
+    private volatile long minFreeMB=Long.MAX_VALUE;
+    private volatile int peakThermal=-1;
+    private long lastUi;
+    private int lastUiStage=-1;
+    void configure(int rate, boolean enabled) {
+        params.frameSpacingSec=V2.interval(rate);
+        filter=enabled;
+    }
+    private void timer(String key) {
+        long now=android.os.SystemClock.elapsedRealtime();
+        try {
+            metrics.put(key+"_ms", now-mark);
+            metrics.put(key+"_available_mb", memoryMB());
+        } catch(Exception ignored) {}
+        mark=now;
+    }
+    private long memoryMB() {
+        android.app.ActivityManager.MemoryInfo m=new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager)ctx.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(m);
+        return m.availMem/1048576;
+    }
     public void requestCancel() {
         cancelRequested = true;
+        Process child=running;
+        if(child!=null)child.destroy();
     }
 
     public boolean isCancelled() {
@@ -508,12 +541,18 @@ public final class PipelineManager {
 
             // --- 1 抽帧 ---
             enterStage(0);
-            File framesDir = new File(pdir, "frames");
+            mark=android.os.SystemClock.elapsedRealtime();
+            File datasetDir=new File(pdir,"dataset");
+            File framesDir=new File(datasetDir,"images");
+            framesDir.mkdirs();
+            File scan=new File(source.getPath()+".scan");
+            boolean captured=scan.isDirectory() && V2.frames(scan).length>=8;
+            metrics.put("frame_interval_sec",params.frameSpacingSec).put("filter",filter);
             int want = frameBudget();
             logLine("抽帧：素材时长 " + (lastDurationMs > 0 ? (lastDurationMs / 1000.0) + "s" : "未知")
                     + " · 目标帧数 " + want + "（间隔 " + params.frameSpacingSec + "s，上限 "
                     + params.frames + "）");
-            int n = FrameExtractor.extract(ctx, source, framesDir, want, params.maxSize,
+            int n = captured ? ScanData.stage(scan,framesDir,params.frames) : FrameExtractor.extract(ctx, source, framesDir, want, params.maxSize,
                     new FrameExtractor.Progress() {
                         @Override
                         public void onProgress(int done, int total, String detail) {
@@ -526,9 +565,14 @@ public final class PipelineManager {
                         }
                     });
             if (cancelRequested) throw cancelEx();
+            metrics.put("candidates",n);
+            if(filter) n=V2.filter(framesDir);
+            if(cancelRequested)throw cancelEx();
+            logLine("候选 "+metrics.optInt("candidates")+" 张 · 保留 "+n+" 张 · 筛选"+(filter?"开启":"关闭"));
+            timer("extract");
             if (n < 8) {
                 throw new StageError("extract", "素材只抽出 " + n + " 帧，不足以重建",
-                        "换一段更长的环绕视频，镜头匀速移动且物体始终在画面内", false);
+                        filter ? "关闭筛帧或提高抽帧频率后重试" : "提高抽帧频率或换更长的环绕视频", false);
             }
             setStage(n, n, n + " 帧 · " + params.maxSize + "px");
             saveCover(framesDir);
@@ -545,13 +589,20 @@ public final class PipelineManager {
             //   dataset/images/*.jpg + dataset/sparse/0/{cameras,images,points3D}.bin
             // 直接把 SfM 输出目录丢给它会被判成"不是 COLMAP 数据集"而 EXIT=1，
             // 所以这里按契约摆好目录，再把抽帧结果同步进 dataset/images/。
-            File datasetDir = new File(pdir, "dataset");
-            File dsImages = new File(datasetDir, "images");
+
             File sparse0 = new File(new File(datasetDir, "sparse"), "0");
             if (!sparse0.exists()) sparse0.mkdirs();
-            runSfm(sfm, framesDir, sparse0);
+            boolean direct=captured && ScanData.export(scan,framesDir,sparse0);
+            metrics.put("direct_ar",direct);
+            if(direct){
+                registeredViews=n;
+                setStage(1,1,"已读取同步位姿与点云，跳过 SfM");
+                timer("ar");
+            } else {
+                runSfm(sfm,framesDir,sparse0);
+                timer("mapping");
+            }
             if (cancelRequested) throw cancelEx();
-            copyFrames(framesDir, dsImages);
 
             // --- 5 训练 ---
             File train = EngineProbe.trainBin(ctx);
@@ -562,13 +613,16 @@ public final class PipelineManager {
             }
             enterStage(4);
             File ply = new File(pdir, "final.ply");
-            long splats = runTrain(train, datasetDir, ply);
+            File pending=new File(pdir,"pending.ply");
+            if(pending.exists() && !pending.delete()) throw new java.io.IOException("旧临时文件无法清理");
+            long splats = runTrain(train,datasetDir,pending);
+            timer("train_and_write");
             if (cancelRequested) throw cancelEx();
             finishStage(4, 1.0);
 
             // --- 6 导出 ---
             enterStage(5);
-            if (!ply.exists() || ply.length() < 1024) {
+            if (!V2.complete(pending,splats) || !pending.renameTo(ply)) {
                 throw new StageError("export", "模型文件未生成",
                         "训练进程未写出 final.ply，可能是显存不足。可改用快档重试。", true);
             }
@@ -583,6 +637,16 @@ public final class PipelineManager {
             m.put("splats", splats);
             m.put("bytes", ply.length());
             m.put("frames", n);
+            metrics.put("elapsed_ms",System.currentTimeMillis()-t0);
+            if(minFreeMB!=Long.MAX_VALUE) metrics.put("min_system_free_mb",minFreeMB);
+            if(peakThermal>=0) metrics.put("peak_thermal",peakThermal);
+            m.put("metrics",metrics);
+            if(scan.getName().matches("src_[0-9]+[.]mp4[.]scan") && scan.isDirectory()) {
+                File[] temp=scan.listFiles();
+                if(temp!=null)for(File f:temp)f.delete();
+                scan.delete();
+            }
+            logLine("V2 "+metrics.toString());
             m.remove("error");
             ProjectStore.writeMeta(ctx, projectId, m);
             publish("done", null, null, null, false);
@@ -607,50 +671,23 @@ public final class PipelineManager {
                 } catch (Exception ignored) {
                 }
             }
-            publish("cancelled", "已取消", "", failStage, false);
+            publish("cancelled", null, null, failStage, false);
         } catch (Throwable e) {
             Log.e(TAG, "pipeline crashed", e);
             err = e;
             String key = STAGE_KEYS[Math.min(stageIndex, STAGE_KEYS.length - 1)];
             fail(key, "管道异常中断：" + safe(e), "可在图库页长按该项目删除后重试", true);
         }
+        new File(projectDir(),"pending.ply").delete();
+        ProjectStore.cleanIntermediates(ctx,projectId);
         if (err != null) Log.w(TAG, "pipeline ended with: " + err.getMessage());
-    }
-
-    // ---------- 数据集装配 ----------
-    /** 把抽帧结果复制成训练器期望的 dataset/images/（images.bin 里记录的就是这些文件名） */
-    private void copyFrames(File src, File dst) throws Exception {
-        if (!dst.exists() && !dst.mkdirs()) {
-            throw new StageError("mapping", "无法创建数据集目录", "设备存储空间不足，清理后重试", true);
-        }
-        File[] fs = src.listFiles();
-        int n = fs == null ? 0 : fs.length;
-        for (int i = 0; i < n; i++) {
-            File f = fs[i];
-            if (!f.isFile()) continue;
-            File out = new File(dst, f.getName());
-            if (out.exists() && out.length() == f.length()) continue;
-            java.io.InputStream in = null;
-            java.io.OutputStream os = null;
-            try {
-                in = new java.io.FileInputStream(f);
-                os = new java.io.FileOutputStream(out);
-                byte[] buf = new byte[65536];
-                int r;
-                while ((r = in.read(buf)) > 0) os.write(buf, 0, r);
-            } finally {
-                if (in != null) try { in.close(); } catch (Exception ignored) { }
-                if (os != null) try { os.close(); } catch (Exception ignored) { }
-            }
-        }
-        logLine("数据集装配：" + n + " 帧 → dataset/images，稀疏重建 → dataset/sparse/0");
     }
 
     // ---------- SfM ----------
     private void runSfm(File bin, File imagesDir, File outDir) throws Exception {
         enterStage(1);
         String[] args = {bin.getAbsolutePath(),
-                "--images", imagesDir.getAbsolutePath(),
+                "--rectify-training-copy", "--images", imagesDir.getAbsolutePath(),
                 "--out", outDir.getAbsolutePath(),
                 "--max-size", String.valueOf(params.maxSize),
                 "--overlap", String.valueOf(params.overlap)};
@@ -665,6 +702,9 @@ public final class PipelineManager {
             @Override
             public void onJson(JSONObject o) {
                 String st = o.optString("stage", "");
+                if ("done".equals(st)) {
+                    try { metrics.put("sfm",o); } catch(Exception ignored) {}
+                }
                 int cur = o.optInt("current", -1);
                 int tot = o.optInt("total", -1);
                 int reg = o.optInt("registered", -1);
@@ -675,6 +715,7 @@ public final class PipelineManager {
                 else if ("mapping".equals(st) || "reconstruction".equals(st) || "bundle".equals(st)) idx = 3;
                 else if ("extract".equals(st) || "features".equals(st)) idx = 1;
                 if (idx > stageIndex) {
+                    timer(STAGE_KEYS[stageIndex]);
                     stageIndex = idx;
                     stageFrac = 0.0;
                     lastDetail = "";
@@ -696,6 +737,7 @@ public final class PipelineManager {
         stageFrac = 0.0;
         lastDetail = "";
 
+        if(cancelRequested)throw cancelEx();
         if (code != 0) {
             throw sfmError(code, stderrTail());
         }
@@ -706,12 +748,15 @@ public final class PipelineManager {
             throw new StageError("mapping", "位姿解算未产出 COLMAP 结果",
                     "素材视差不足：镜头移动角度太小，或画面重复纹理太少。绕物体走半圈以上再试。", true);
         }
-        if (!pts.exists()) logLine("warn: points3D.bin 缺失");
+        JSONObject summary=metrics.optJSONObject("sfm");
+        if (!pts.exists() || summary==null || !summary.optBoolean("verified_bin") ||
+            summary.optInt("points_read")<30 || summary.optDouble("mean_reproj_px",99)>4.0)
+            throw new StageError("mapping","相机定位精度不足","请增加拍摄视差、保持主体清晰，再重新录制。",true);
 
         int tot = totalImgs[0] > 0 ? totalImgs[0] : countFrames();
-        int reg = registered[0];
+        int reg = registeredViews = registered[0];
         logLine("SfM 完成：注册 " + reg + "/" + tot);
-        if (reg >= 0 && tot > 0 && reg < Math.max(3, tot * 0.5)) {
+        if (reg < Math.max(3, tot * 0.5)) {
             throw new StageError("mapping",
                     "只注册了 " + reg + "/" + tot + " 张，素材不足以重建",
                     "画面纹理不足或移动过快。建议：绕物体匀速走一圈、保持 1-2 米距离、"
@@ -752,6 +797,14 @@ public final class PipelineManager {
         File tmp = new File(work, "tmp");
         if (!tmp.exists()) tmp.mkdirs();
 
+        if (registeredViews >= 24) {
+            int len=args.length;
+            args=java.util.Arrays.copyOf(args,len+2);
+            args[len]="--eval-split-every";
+            args[len+1]=String.valueOf(Math.max(12,registeredViews/4));
+        }
+        final boolean[] done={false};
+        final int[] exported={-1};
         final long[] splats = {0};
         final int[] iter = {0};
         final String[] fail = {null};
@@ -760,12 +813,18 @@ public final class PipelineManager {
             @Override
             public void onJson(JSONObject o) {
                 String st = o.optString("stage", "");
+                if ("eval".equals(st)) {
+                    try { metrics.put("validation",o); } catch(Exception ignored) {}
+                    return;
+                }
+                if ("done".equals(st)) done[0]=true;
                 if ("failed".equals(st)) {
                     fail[0] = o.optString("error", "训练进程报告失败");
                     logLine("ERROR " + fail[0]);
                     return;
                 }
                 if ("exporting".equals(st)) {
+                    exported[0]=o.optInt("iter",-1);
                     stageIndex = 5;
                     stageFrac = 0.5;
                     lastDetail = "正在写出 final.ply";
@@ -819,7 +878,10 @@ public final class PipelineManager {
             throw new StageError("train", "训练失败：" + fail[0],
                     "引擎报告了失败原因，通常是显存/内存不足或数据集异常。改用快档（更少帧数、更低分辨率）重试。", true);
         }
-        if (code != 0 && (!ply.exists() || ply.length() < 1024)) {
+        metrics.put("iterations",iter[0]);
+        if(cancelRequested)throw cancelEx();
+        if (code != 0 || !done[0] || iter[0]!=exported[0] ||
+            (iter[0]!=params.totalSteps && (iter[0]<params.totalSteps*4/5 || !metrics.has("validation")))) {
             String tail = stderrTail();
             if (looksLikeDatasetUnready(null, tail)) throw datasetUnreadyError(tail);
             if (looksLikeStaleEngine(null, tail)) throw staleEngineError(tail, tail);
@@ -846,7 +908,7 @@ public final class PipelineManager {
         if (lastDurationMs <= 0) return params.frames;
         double usable = lastDurationMs / 1000.0 * 0.92; // 抽帧区间是 4%~96%
         int want = (int) Math.round(usable / params.frameSpacingSec) + 1;
-        return Math.max(params.minFrames, Math.min(params.frames, want));
+        return Math.max(1, Math.min(params.frames, want));
     }
 
     /**
@@ -935,7 +997,16 @@ public final class PipelineManager {
         } catch (Exception ignored) {
         }
         lastStderr.setLength(0);
+        pb.environment().put("BRUSH_MAX_CACHE_MB",String.valueOf(Math.max(96,Math.min(384,memoryMB()/8))));
+        pb.environment().put("RAYON_NUM_THREADS","2");
         Process p = pb.start();
+        running=p;
+        if(cancelRequested)p.destroy();
+        if (bin.getName().equals(TRAIN_CMD_NAME) && android.os.Build.VERSION.SDK_INT>=29) {
+            Thread guard=new Thread(()->monitor(p),"training-thermal");
+            guard.setDaemon(true);
+            guard.start();
+        }
         final BufferedReader err = new BufferedReader(
                 new InputStreamReader(p.getErrorStream(), StandardCharsets.UTF_8));
         Thread errThread = new Thread(new Runnable() {
@@ -961,6 +1032,7 @@ public final class PipelineManager {
 
         BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
         String line;
+        try {
         while ((line = r.readLine()) != null) {
             if (cancelRequested) {
                 writeControl("stop");
@@ -984,16 +1056,18 @@ public final class PipelineManager {
             }
             publish(null, null, null, null, false);
         }
-        try {
-            r.close();
-        } catch (Exception ignored) {
+        } catch(java.io.IOException closed) {
+            if(!cancelRequested) { p.destroy(); throw closed; }
+        } finally {
+            try {r.close();} catch(java.io.IOException ignored) {}
         }
         if (cancelRequested) {
+            running=null;
             try {
                 p.destroy();
             } catch (Exception ignored) {
             }
-            return -1;
+            throw cancelEx();
         }
         int code;
         try {
@@ -1002,7 +1076,39 @@ public final class PipelineManager {
             p.destroy();
             code = -1;
         }
+        running=null;
+        thermalHold=false;
         return code;
+    }
+
+    private void monitor(Process p) {
+        android.os.PowerManager power=(android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
+        File pause=new File(projectDir(),"pause");
+        boolean cooling=false;
+        long low=Long.MAX_VALUE;
+        try {
+            while(running==p && p.isAlive() && !cancelRequested){
+                low=Math.min(low,memoryMB());
+                minFreeMB=low;
+                int level=power.getCurrentThermalStatus();
+                peakThermal=Math.max(peakThermal,level);
+                if(level>=android.os.PowerManager.THERMAL_STATUS_SEVERE && !cooling){
+                    cooling=pause.createNewFile();
+                    if(cooling)logLine("设备温度较高，暂停训练散热");
+                } else if(cooling && level<=android.os.PowerManager.THERMAL_STATUS_MODERATE){
+                    if(pause.delete())cooling=false;
+                }
+                if(cooling!=thermalHold && running==p){
+                    thermalHold=cooling;
+                    publish(null,null,null,null,false);
+                }
+                Thread.sleep(2000);
+            }
+        }catch(Exception e){Log.w(TAG,"thermal",e);}
+        finally{
+            if(cooling && running==p)pause.delete();
+            Log.i(TAG,"minimum available MB "+low);
+        }
     }
 
     private void writeControl(String name) {
@@ -1076,13 +1182,18 @@ public final class PipelineManager {
     }
 
     // ---------- progress publish ----------
-    private void publish(String state, String errMsg, String errHint, String errStage, boolean retryable) {
+    private synchronized void publish(String state, String errMsg, String errHint, String errStage, boolean retryable) {
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(state==null && lastUiStage==stageIndex && now-lastUi<500 && !thermalHold)return;
+        lastUi=now;
+        lastUiStage=stageIndex;
         JSONObject o = new JSONObject();
         try {
             o.put("active", true);
             o.put("projectId", projectId);
             o.put("projectName", projectName);
             o.put("quality", quality);
+            o.put("cooling",thermalHold);
             o.put("state", state == null ? (failed ? "failed" : "running") : state);
             o.put("stageIndex", stageIndex);
             o.put("elapsedMs", System.currentTimeMillis() - t0);
@@ -1122,7 +1233,7 @@ public final class PipelineManager {
                 s.put("status", st);
                 double pct = i < stageIndex ? 100 : (i == stageIndex ? Math.round(stageFrac * 1000.0) / 10.0 : 0);
                 s.put("pct", pct);
-                s.put("detail", i == stageIndex ? lastDetail : "");
+                s.put("detail", i == stageIndex ? (thermalHold ? "设备过热，降温后自动继续" : lastDetail) : "");
                 stages.put(s);
             }
             o.put("stages", stages);
@@ -1180,7 +1291,7 @@ public final class PipelineManager {
     }
 
     private int countFrames() {
-        File[] fs = new File(projectDir(), "frames").listFiles();
+        File[] fs = new File(projectDir(), "dataset/images").listFiles();
         return fs == null ? 0 : fs.length;
     }
 

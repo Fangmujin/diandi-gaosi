@@ -194,7 +194,8 @@ async fn run(cli: HeadlessArgs) -> anyhow::Result<()> {
     args.load_config.max_frames = cli.max_frames;
     args.load_config.eval_split_every = cli.eval_split_every;
     args.process_config.seed = cli.seed;
-    args.process_config.export_every = cli.export_every;
+    args.process_config.export_every = cli.export_every.max(1);
+    args.process_config.eval_every = 400;
     args.process_config.export_path = export_dir.to_string_lossy().into_owned();
     args.process_config.export_name = export_name;
     args.process_config.eval_save_to_disk = false;
@@ -258,6 +259,9 @@ async fn run(cli: HeadlessArgs) -> anyhow::Result<()> {
                     "Loaded {} training views",
                     dataset.train.views.len()
                 );
+            }
+            ProcessMessage::EvalResult { iter, avg_psnr, avg_ssim } => {
+                println!("{}", serde_json::json!({"stage":"eval","iter":iter,"psnr":avg_psnr,"ssim":avg_ssim}));
             }
             ProcessMessage::Warning { error } => {
                 log::warn!("{error:#}");

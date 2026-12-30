@@ -31,10 +31,11 @@ public final class Bridge {
     public String appInfo() {
         JSONObject o = EngineProbe.status(act);
         try {
-            o.put("version", "0.1");
+            o.put("version", "2.0");
             o.put("filesDir", act.getFilesDir().getAbsolutePath());
             o.put("port", act.httpPort());
             o.put("paramsFast", PipelineManager.paramsFor("fast").toJson());
+            o.put("paramsStandard", PipelineManager.paramsFor("standard").toJson());
             o.put("paramsFine", PipelineManager.paramsFor("fine").toJson());
         } catch (Exception ignored) {
         }
@@ -68,10 +69,24 @@ public final class Bridge {
     }
 
     @JavascriptInterface
+    public void scan(int frequency) {
+        if(PipelineService.busy()){
+            act.pushEvent("{\"type\":\"toast\",\"message\":\"请等待当前重建完成\"}");
+            return;
+        }
+        act.runOnUiThread(() -> act.startActivityForResult(
+            new Intent(act, ScanActivity.class).putExtra("frequency", frequency), 907));
+    }
+
+    @JavascriptInterface
     public void captureVideo() {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if(act.checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                    act.requestPermissions(new String[]{android.Manifest.permission.CAMERA},908);
+                    return;
+                }
                 Intent i = new Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE);
                 i.putExtra(android.provider.MediaStore.EXTRA_DURATION_LIMIT, 60);
                 i.putExtra(android.provider.MediaStore.EXTRA_VIDEO_QUALITY, 1);
@@ -111,10 +126,12 @@ public final class Bridge {
     public String startJob(String cfg) {
         JSONObject out = new JSONObject();
         try {
+            if(PipelineService.busy())return out.put("ok",false).put("message","请等待当前重建完成").toString();
             JSONObject c = new JSONObject(cfg);
             String name = c.optString("name", "未命名重建");
             String quality = c.optString("quality", "fast");
             String rel = c.optString("rel", "");
+            if (rel.isEmpty() || !new File(rel).getName().equals(rel)) throw new IllegalArgumentException("素材路径无效");
             File f = new File(MediaImport.dir(act), rel);
             if (!f.isFile()) {
                 out.put("ok", false);
@@ -139,6 +156,8 @@ public final class Bridge {
             i.setAction(PipelineService.ACTION_START);
             i.putExtra(PipelineService.EXTRA_PROJECT_ID, id);
             i.putExtra(PipelineService.EXTRA_PROJECT_NAME, name);
+            i.putExtra("frequency", c.optInt("frequency", 2));
+            i.putExtra("filter", c.optBoolean("filter", false));
             i.putExtra(PipelineService.EXTRA_QUALITY, quality);
             i.putExtra(PipelineService.EXTRA_SOURCE, Uri.fromFile(f).toString());
             if (Build.VERSION.SDK_INT >= 26) {

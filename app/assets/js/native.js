@@ -45,6 +45,7 @@
 
   global.Native = {
     available: has,
+    scan: function(rate){ return v('scan',rate); },
     engineStatus: function () { return j('engineStatus') || {}; },
     appInfo: function () { return j('appInfo') || {}; },
     listProjects: function () { return j('listProjects') || []; },

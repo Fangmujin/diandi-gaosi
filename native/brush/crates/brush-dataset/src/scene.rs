@@ -28,7 +28,7 @@ pub struct LoadImage {
     pub mask_path: Option<PathBuf>,
     color: image::ColorType,
     size: glam::UVec2,
-    max_resolution: u32,
+    pub max_resolution: u32,
 }
 
 /// Gets the dimensions of an image from an [`AsyncRead`] source

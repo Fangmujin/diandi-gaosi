@@ -376,14 +376,30 @@ impl SplatTrainer {
             .greater_elem(self.bounds.median_size() * 10.0)
             .any_dim(1)
             .squeeze(1);
-        let prune_mask = alpha_mask.bool_or(scale_mask).bool_or(bound_mask);
+        let mut prune_mask = alpha_mask.bool_or(scale_mask).bool_or(bound_mask);
+        // One conservative pass at the end of growth. Use the last refinement
+        // window, without an extra render. Protect high-gradient detail.
+        let cleanup = cfg!(target_os = "android") && iter == self.config.growth_stop_iter;
+        if cleanup {
+            let huge = splats.log_scales.val().inner()
+                .greater_elem((self.bounds.median_size().max(1e-6) * 0.15).ln())
+                .any_dim(1).squeeze(1);
+            let faint = splats.raw_opacity.val().inner().lower_elem(inverse_sigmoid(0.12));
+            let rare = refiner.weight_counts.clone().lower_elem(self.config.refine_every as f32 * 0.08);
+            let quiet = refiner.above_threshold(self.config.growth_grad_threshold).bool_not();
+            let fog = huge.bool_and(faint).bool_and(rare).bool_and(quiet);
+            let count = fog.clone().int().sum().into_scalar_async().await as u32;
+            if count <= splats.num_splats() / 20 {
+                prune_mask = prune_mask.bool_or(fog);
+            }
+        }
 
         let (mut splats, refiner, pruned_count) =
             prune_points(splats, &mut record, refiner, prune_mask).await;
         let mut add_indices = HashSet::new();
 
         // Replace dead gaussians.
-        if pruned_count > 0 {
+        if pruned_count > 0 && !cleanup {
             // Sample weighted by opacity.
             let resampled_weights = splats.opacities().inner();
             let resampled_weights = resampled_weights
@@ -412,7 +428,7 @@ impl SplatTrainer {
 
             // Only grow to the max nr. of splats.
             let cur_splats = splats.num_splats() + add_indices.len() as u32;
-            let grow_count = sample_high_grad.min(self.config.max_splats - cur_splats);
+            let grow_count = sample_high_grad.min(self.config.max_splats.saturating_sub(cur_splats));
 
             // If still growing, sample from indices which are over the threshold.
             if grow_count > 0 {

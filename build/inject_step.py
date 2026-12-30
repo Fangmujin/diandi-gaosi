@@ -73,9 +73,12 @@ for abi in abis:
         with open(full, "rb") as f:
             zout.writestr(zi, f.read())
         so_added.append(arc)
+    for sdk in ("libarcore_sdk_jni.so","libarcore_sdk_c.so"):
+        ar = os.path.join(BUILD, "ar", "jni", abi, sdk)
+        zout.write(ar, "lib/%s/%s" % (abi,sdk), compress_type=zipfile.ZIP_STORED)
     for need in KNOWN_ENGINES:
         if need not in present:
-            so_missing.append(need)
+            raise RuntimeError("Missing native engine: " + need)
             print("NOTE: %s 在 %s 下缺失，本次不打进包（UI 需降级提示）" % (need, abi))
 
 # 3) 补齐 zip 目录条目

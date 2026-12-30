@@ -660,10 +660,28 @@ bool Mapper::run(SfmResult* res, std::string* err) {
       std::fprintf(stderr, "[sfm]   +%d new points\n", added);
 
     ++since_ba;
-    if (since_ba >= ba_every || num_registered_ == n_) {
-      runGlobalBA(ba_every > 1 ? opt_.ba_max_iterations : opt_.ba_max_iterations);
+    if (num_registered_ < n_ && (since_ba >= ba_every ||
+        (num_registered_ <= 8 && since_ba >= 2))) {
+      runGlobalBA(opt_.ba_max_iterations);
       filterPoints();
       since_ba = 0;
+    } else if (num_registered_ < n_ && since_ba % 2 == 0) {
+      BAOptions local;
+      local.active.assign(n_, false);
+      local.active[best_img] = true;
+      local.max_iterations = 7;
+      local.refine_intrinsics = false;
+      local.huber_delta_px = opt_.ba_huber_px;
+      std::vector<std::pair<int,int>> neighbors;
+      for (int idx : pair_of_img_[best_img]) {
+        const auto& p = pairs_[idx];
+        int other = p.i == best_img ? p.j : p.i;
+        if (registered_[other]) neighbors.emplace_back(-p.num_inliers, other);
+      }
+      std::sort(neighbors.begin(), neighbors.end());
+      for (size_t i = 0; i < neighbors.size() && i < 5; ++i)
+        local.active[neighbors[i].second] = true;
+      bundleAdjust(scene_, local);
     }
     if (prog_)
       prog_("mapping", num_registered_, n_, num_registered_,

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.diandi.gaosi"
-    android:versionCode="1"
-    android:versionName="0.1">
+    android:versionCode="2"
+    android:versionName="2.0">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -23,16 +23,21 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <queries><package android:name="com.google.ar.core" /></queries>
     <application
         android:label="点点高斯"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
-        android:debuggable="true"
+        android:debuggable="false"
         android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <meta-data android:name="com.google.ar.core.min_apk_version" android:value="250210000" />
+        <activity android:name=".LocalRecorder" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".ScanActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -68,6 +68,10 @@
     var d = cur.data || {};
     var stages = d.stages || defaultStages();
     var eta = UI.fmtEta(d.etaSec || 0);
+    if (!d.etaCalibrated) eta = {v:'估算中',u:''};
+    if (d.cooling) eta={v:'降温中',u:''};
+    if (d.state === 'cancelled') eta={v:'已取消',u:''};
+    if (d.state === 'done') eta=UI.fmtEta(Math.floor(d.elapsedMs/1000));
     var overall = Math.round((d.overall || 0) * 100);
     var state = d.state || 'idle';
 
@@ -83,8 +87,8 @@
       '<span class="eta-num">' + esc(eta.v) + '</span>' +
       '<span class="eta-unit">' + esc(eta.u) + (eta.sub ? ' ' + esc(eta.sub) : '') + '</span>' +
       '</div>' +
-      '<div class="eta-label">预估剩余耗时' +
-      (d.etaCalibrated ? ' <span class="eta-cal">' + I.svg('zap', 11) + '已按实测速度校准</span>' : '') +
+      '<div class="eta-label">' + (state==='done'?'总耗时':state==='cancelled'?'保留原视频，可重新选择参数':'预估剩余耗时') +
+      (state==='running' && d.etaCalibrated && !d.cooling ? ' <span class="eta-cal">' + I.svg('zap', 11) + '已按实测速度校准</span>' : '') +
       '</div>' +
       '<div class="bar"><i style="width:' + overall + '%"></i></div>' +
       '</div>';

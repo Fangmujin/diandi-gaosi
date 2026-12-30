@@ -31,6 +31,8 @@ public class PipelineService extends Service {
     private static volatile PipelineManager current;
     private Thread worker;
 
+    static boolean busy(){return current!=null;}
+
     public static void cancel(Context c) {
         PipelineManager m = current;
         if (m != null) m.requestCancel();
@@ -81,7 +83,7 @@ public class PipelineService extends Service {
             if (m != null) m.requestCancel();
             return START_NOT_STICKY;
         }
-        if (!ACTION_START.equals(action)) return START_NOT_STICKY;
+        if (busy() || !ACTION_START.equals(action)) return START_NOT_STICKY;
 
         final String projectId = intent.getStringExtra(EXTRA_PROJECT_ID);
         final String projectName = intent.getStringExtra(EXTRA_PROJECT_NAME);
@@ -89,7 +91,7 @@ public class PipelineService extends Service {
         final Uri source = Uri.parse(intent.getStringExtra(EXTRA_SOURCE));
 
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (Build.VERSION.SDK_INT >= 35) {
                 startForeground(NOTIF_ID, buildNotification("准备中…"),
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
             } else {
@@ -100,6 +102,7 @@ public class PipelineService extends Service {
         }
 
         final PipelineManager mgr = new PipelineManager(this, projectId, projectName, quality, source);
+        mgr.configure(intent.getIntExtra("frequency", 2), intent.getBooleanExtra("filter", false));
         current = mgr;
         worker = new Thread(new Runnable() {
             @Override

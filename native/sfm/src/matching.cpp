@@ -43,12 +43,25 @@ void rawMatch(const cv::Mat& da, const cv::Mat& db, double ratio, bool cross_che
 
   // 反过来再查一次, 只保留双向一致的匹配
   std::vector<std::vector<cv::DMatch>> knn_ba;
-  matcher.knnMatch(db, da, knn_ba, 2);
-  std::vector<int> best_b(db.rows, -1);
+  // Only B descriptors that survived the forward ratio test can be mutual.
+  // Keep all A descriptors for the reverse search so both nearest distances
+  // and the reverse ratio test remain exact.
+  if (ab.empty()) return;
+  std::vector<int> best_b(db.rows, -1), original;
+  original.reserve(ab.size());
+  for (const auto& match : ab) {
+    if (best_b[match.second] != -1) continue;
+    best_b[match.second] = -2;
+    original.push_back(match.second);
+  }
+  cv::Mat subset(static_cast<int>(original.size()), db.cols, db.type());
+  for (int row = 0; row < subset.rows; ++row)
+    db.row(original[row]).copyTo(subset.row(row));
+  matcher.knnMatch(subset, da, knn_ba, 2);
   for (const auto& v : knn_ba) {
     if (v.empty()) continue;
     if (v.size() >= 2 && v[0].distance > ratio * v[1].distance) continue;
-    best_b[v[0].queryIdx] = v[0].trainIdx;
+    best_b[original[v[0].queryIdx]] = v[0].trainIdx;
   }
   for (const auto& m : ab) {
     if (best_b[m.second] == m.first) out->push_back(m);
@@ -85,16 +98,32 @@ bool matchImages(const Scene& scene, const std::vector<cv::Mat>& descriptors,
       }
     }
   }
+  if (!opt.exhaustive && n > 12) {
+    // Include first/last views on an orbit. Keep short baselines and
+    // logarithmic skips; revisit omitted edges around poorly connected views.
+    for (int i = 0; i < 3; ++i)
+      for (int j = n-3; j < n; ++j) candidates.emplace_back(i,j);
+  }
   // 去重
   std::sort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
 
+  std::vector<int> degree(n, 0);
   const int total = static_cast<int>(candidates.size());
+  if (!opt.exhaustive && n > 12) {
+    std::stable_partition(candidates.begin(), candidates.end(), [&](auto p) {
+      int d = p.second - p.first;
+      return d <= 4 || d == 6 || d == opt.overlap || d > opt.overlap;
+    });
+  }
   for (int c = 0; c < total; ++c) {
     const int i = candidates[c].first;
     const int j = candidates[c].second;
     if (progress) progress("matching", c + 1, total, 0, 0);
 
+    int gap = j - i;
+    if (!opt.exhaustive && n > 12 && gap > 4 && gap != 6 && gap < opt.overlap &&
+        degree[i] >= 4 && degree[j] >= 4) continue;
     std::vector<std::pair<int, int>> raw;
     rawMatch(descriptors[i], descriptors[j], opt.ratio_test, opt.cross_check, &raw);
     if (static_cast<int>(raw.size()) < opt.min_matches) continue;
@@ -129,6 +158,7 @@ bool matchImages(const Scene& scene, const std::vector<cv::Mat>& descriptors,
     }
     pair.num_inliers = static_cast<int>(pair.matches.size());
     if (pair.num_inliers < opt.min_matches) continue;
+    if (pair.num_inliers >= 60) { ++degree[i]; ++degree[j]; }
     pairs->push_back(std::move(pair));
   }
   return true;

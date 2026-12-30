@@ -1,3 +1,25 @@
+# 点点高斯 V2 · Android ARM64
+
+[下载安装包](https://github.com/Fangmujin/diandi-gaosi/releases/download/v2.0.0/diandi-gaosi-v2.0-arm64-v8a.apk) · [使用、验证记录和已知限制](docs/V2.md)
+
+当前是预发布版，模拟器已测安装、录制、抽帧及相机重建。模拟器 Vulkan 训练退出 139，尚未验证完整真机训练和最终画质。
+
+## 构建 V2
+
+使用 PowerShell 7、JDK 17、Android SDK 36.1 和 Python 3。检查 build.ps1 与 build/javac_step.ps1 的 SDK 和 JDK 路径后运行：
+
+~~~powershell
+./build.ps1 -Abi arm64-v8a
+~~~
+
+首次打包需要访问 Google Maven 获取校验过的 ARCore 1.48.0。使用 native/prebuilt/arm64-v8a 下的 V2 引擎。DIANDI_KEYSTORE 可指向本地原项目签名库，默认生成本地测试签名，勿将私钥提交到 Git。重编原生层另需原项目 OpenCV、Eigen 完整头文件和 native/deps 依赖，仓库没有完整收录这些第三方源码。V2 不发行 x86_64 安装包。
+
+本地校验程序见 tools/V2Checks.java 和 tools/PoseChecks.java。编译后将 build/classes、build/ar/classes.jar、android.jar 加入 classpath，两个程序的第一个参数均为测试临时目录。V2Checks 第二个可选参数为原测试模型 brush_real_splat_44.ply。
+
+---
+
+以下为 **v0.1 历史文档**，旧版路径和参数仅供参考。
+
 # 点点高斯（Diandi Gaosi）— 完整源码包
 
 安卓端侧（全离线）3DGS 高斯泼溅重建 App。把环绕拍摄的视频/照片，在本机重建成可交互查看、可编辑、可分享的高斯模型。

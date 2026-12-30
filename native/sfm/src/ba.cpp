@@ -161,6 +161,12 @@ BAResult bundleAdjust(Scene& scene, const BAOptions& opt) {
 
   std::vector<PointBlock> blocks;
   collectObservations(scene, rank_of, &blocks);
+  if (!opt.active.empty()) {
+    blocks.erase(std::remove_if(blocks.begin(), blocks.end(), [&](const PointBlock& b) {
+      for (const auto& o : b.obs) if (opt.active[o.img_index]) return false;
+      return true;
+    }), blocks.end());
+  }
   if (blocks.empty()) return out;
   for (const PointBlock& b : blocks) out.num_residuals += static_cast<int>(b.obs.size()) * 2;
 
@@ -345,8 +351,10 @@ BAResult bundleAdjust(Scene& scene, const BAOptions& opt) {
     }
 
     // ---- 规范自由度固定 + LM 阻尼 ------------------------------------------
-    if (opt.fix_first_camera) {
-      for (int k = 0; k < 6; ++k) {
+    for (int rank = 0; rank < N; ++rank) {
+      if (!(opt.fix_first_camera && rank == 0) &&
+          (opt.active.empty() || opt.active[reg_list[rank]])) continue;
+      for (int k = 6 * rank; k < 6 * rank + 6; ++k) {
         Ured.row(k).setZero();
         Ured.col(k).setZero();
         Ured(k, k) = 1.0;

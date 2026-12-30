@@ -1,15 +1,9 @@
-# 点点高斯 APK 手工构建：aapt2 compile/link -> javac -> d8 -> 注入 dex/单 ABI jniLibs/zip 目录条目 -> zipalign -> apksigner
-# 用法：
-#   .\build.ps1                # 打 x86_64 包（模拟器）
-#   .\build.ps1 -Abi arm64-v8a # 打 arm64 包（真机）
-#   .\build.ps1 -Abi all       # 两个 ABI 各打一个包
-# 注意：不使用 $ErrorActionPreference=Stop（native stderr 警告会触发终止），改由显式 Test-Path 检查
-
+# V2 ARM64: pwsh -File ./build.ps1 -Abi arm64-v8a
 param(
-    [string]$Abi = "x86_64"
+    [ValidateSet("arm64-v8a")][string]$Abi = "arm64-v8a"
 )
 
-$root   = "C:\Users\28928\WorkBuddy\2026-10-11-15-32-41\diandi-gaosi"
+$root = $PSScriptRoot
 $shell  = Join-Path $root "app"
 $assets = Join-Path $shell "assets"
 $build  = Join-Path $root "build"
@@ -20,7 +14,16 @@ $androidJar = Join-Path $sdk "platforms\android-36.1\android.jar"
 $javaHome = "C:\Program Files\Eclipse Adoptium\jdk-17.0.4.8-hotspot"
 $env:PATH = "$javaHome\bin;" + $env:PATH
 
-if ($Abi -eq "all") { $abis = @("x86_64", "arm64-v8a") } else { $abis = @($Abi) }
+$ar = Join-Path $build "ar"
+New-Item -ItemType Directory -Force $ar | Out-Null
+$aar = Join-Path $ar "core.aar"
+if (!(Test-Path $aar)) {
+    Invoke-WebRequest 'https://dl.google.com/dl/android/maven2/com/google/ar/core/1.48.0/core-1.48.0.aar' -OutFile $aar
+}
+if ((Get-FileHash $aar).Hash -ne "219AFA51796EB2FF12CE97706480CE5CF56D708EFF68653EC0239536A722C265") { throw "ARCore checksum mismatch" }
+tar -xf $aar -C $ar
+if ($LASTEXITCODE) { throw "ARCore extraction failed" }
+$abis = @($Abi)
 
 if (-not (Test-Path $out)) { New-Item -ItemType Directory -Force -Path $out | Out-Null }
 # 不用 Remove-Item：本机 PowerShell 的 safe-delete 钩子会拒绝目录删除并中断构建。
@@ -38,7 +41,7 @@ $flatFiles = Get-ChildItem "$build\compiled" -Recurse -Filter *.flat | ForEach-O
 $flatArgs = $flatFiles -join " "
 $linkCmd = "& `"$(Join-Path $bt 'aapt2.exe')`" link -o `"$build\base.apk`" -I `"$androidJar`" --manifest `"$(Join-Path $shell 'AndroidManifest.xml')`" -A `"$assets`" --java `"$build\gen`" --min-sdk-version 24 --target-sdk-version 36 $flatArgs 2>&1"
 Invoke-Expression $linkCmd | Out-Host
-if (-not (Test-Path "$build\base.apk")) { throw "aapt2 link failed" }
+if ($LASTEXITCODE -or -not (Test-Path "$build\base.apk")) { throw "aapt2 link failed" }
 
 Write-Host "== [3/7] javac (子进程，规避 PS5.1 GBK stderr 卡死) =="
 & (Join-Path $build "javac_step.ps1")
@@ -55,11 +58,11 @@ Write-Host ("javac ok, classes=" + (Get-ChildItem "$build\classes" -Recurse -Fil
 
 Write-Host "== [4/7] d8 =="
 $classFiles = Get-ChildItem "$build\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-$d8Args = @("-cp", "$bt\lib\d8.jar", "com.android.tools.r8.D8", "--release", "--lib", $androidJar, "--output", "$build\dex") + $classFiles
+$d8Args = @("-cp", "$bt\lib\d8.jar", "com.android.tools.r8.D8", "--release", "--lib", $androidJar, "--output", "$build\dex") + $classFiles + @("$ar\classes.jar")
 & (Join-Path $javaHome "bin\java.exe") $d8Args 2>&1 | Out-File -Encoding utf8 "$build\d8.log"
 if (-not (Test-Path "$build\dex\classes.dex")) { Get-Content "$build\d8.log"; throw "d8 failed" }
 
-$ks = Join-Path $build "hellosplat.keystore"
+$ks = if ($env:DIANDI_KEYSTORE) { $env:DIANDI_KEYSTORE } else { Join-Path $build "hellosplat.keystore" }
 if (-not (Test-Path $ks)) {
     & (Join-Path $javaHome "bin\keytool.exe") -genkeypair -v -keystore $ks -alias hellosplat -keyalg RSA -keysize 2048 -validity 10000 `
         -storepass hellosplat -keypass hellosplat -dname "CN=Diandi Gaosi, OU=DiandiGaosi, O=DiandiGaosi, L=Unknown, ST=Unknown, C=CN" 2>&1 | Out-Host
@@ -73,7 +76,7 @@ foreach ($a in $abis) {
 
     Write-Host "== [5/7] inject dex + jniLibs($a) + zip dir entries =="
     python (Join-Path $build "inject_step.py") 2>&1 | Out-Host
-    if (-not (Test-Path "$build\withdex.apk")) { Write-Host "inject failed, skip $a"; continue }
+    if ($LASTEXITCODE -or -not (Test-Path "$build\withdex.apk")) { throw "inject failed" }
 
     Write-Host "== [6/7] zipalign =="
     # -P 16: 未压缩的 .so 按 16KB 页对齐（Android 15+ 16KB 页设备的硬性要求，
@@ -81,16 +84,17 @@ foreach ($a in $abis) {
     # 注意: -P 不能与 -p 同时使用。对齐必须在 apksigner 之前做, 否则会破坏 v2/v3 签名。
     & (Join-Path $bt "zipalign.exe") -f -P 16 4 "$build\withdex.apk" "$build\aligned.apk" 2>&1 | Out-Host
     & (Join-Path $bt "zipalign.exe") -c -P 16 4 "$build\aligned.apk" 2>&1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { Write-Host "!! zipalign 16KB 校验失败, 中止 $a"; continue }
+    if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
     Write-Host "== [7/7] sign =="
-    $tmpApk = Join-Path $out ("diandi-gaosi-v0.1-" + $a + ".apk")
+    $tmpApk = Join-Path $out ("diandi-gaosi-v2.0-" + $a + ".apk")
     & (Join-Path $javaHome "bin\java.exe") -jar (Join-Path $bt "lib\apksigner.jar") sign --ks $ks --ks-key-alias hellosplat --ks-pass pass:hellosplat --key-pass pass:hellosplat `
         --out $tmpApk "$build\aligned.apk" 2>&1 | Out-Host
+    if ($LASTEXITCODE) { throw "signing failed" }
     & (Join-Path $javaHome "bin\java.exe") -jar (Join-Path $bt "lib\apksigner.jar") verify --verbose $tmpApk 2>&1 | Out-Host
 
-    # 重命名为中文名（PowerShell 5.1 直写中文文件名易乱码，交给 Python 走 UTF-8）
-    python (Join-Path $build "rename_apk.py") $tmpApk $a 2>&1 | Out-Host
+    # Only distribute verified signed APKs.
+    if ($LASTEXITCODE) { throw "APK signature verification failed" }
 }
 
 Write-Host "BUILD COMPLETE"

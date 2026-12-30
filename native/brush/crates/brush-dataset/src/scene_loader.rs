@@ -45,7 +45,7 @@ impl ImageCache {
     fn new(max_size: usize, n_images: usize) -> Self {
         Self {
             states: vec![None; n_images],
-            max_size,
+            max_size: max_size.saturating_mul(1024 * 1024),
             size: 0,
         }
     }
@@ -55,18 +55,18 @@ impl ImageCache {
     }
 
     fn insert(&mut self, index: usize, data: Arc<DynamicImage>) {
-        let data_size_mb = data.as_bytes().len() / (1024 * 1024);
+        let bytes = data.as_bytes().len();
 
-        if self.size + data_size_mb < self.max_size && self.states[index].is_none() {
+        if self.size + bytes < self.max_size && self.states[index].is_none() {
             self.states[index] = Some(data);
-            self.size += data_size_mb;
+            self.size += bytes;
         }
     }
 }
 
 impl<B: Backend> SceneLoader<B> {
     pub fn new(scene: &Scene, seed: u64, device: &B::Device) -> Self {
-        let num_img_queue = 32;
+        let num_img_queue = if cfg!(target_os = "android") { 3 } else { 32 };
 
         // The bounded size == number of batches to prefetch.
         let (send_img, mut rec_imag) = mpsc::channel(num_img_queue);

@@ -71,6 +71,12 @@ public final class FrameExtractor {
             long start = (long) (durationMs * 0.04);
             long end = (long) (durationMs * 0.96);
             long span = Math.max(1, end - start);
+            try {
+                return VideoSampler.decode(c,uri,outDir,count,start*1000,span*1000,cb,maxSize);
+            } catch(Exception failure) {
+                Log.w(TAG,"顺序解码不兼容，回退到按时间解码",failure);
+                for(File frame:V2.frames(outDir)) frame.delete();
+            }
             int written = 0;
             for (int i = 0; i < count; i++) {
                 if (cb != null && cb.cancelled()) break;
@@ -78,12 +84,12 @@ public final class FrameExtractor {
                 if (count > 1) t = start + (span * i) / (count - 1);
                 Bitmap b = null;
                 try {
-                    b = mmr.getFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    b = mmr.getFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST);
                 } catch (Exception e) {
                     Log.w(TAG, "frame " + i + " failed: " + e.getMessage());
                 }
                 if (b == null) continue;
-                written += write(b, new File(outDir, String.format("frame_%04d.jpg", written)), maxSize);
+                written += write(b, new File(outDir, String.format(java.util.Locale.ROOT,"frame_%04d.jpg", written)), maxSize);
                 if (cb != null) {
                     cb.onProgress(written, count, "抽帧 " + written + "/" + count);
                 }
@@ -114,7 +120,7 @@ public final class FrameExtractor {
         return n;
     }
 
-    private static int write(Bitmap src, File out, int maxSize) {
+    static int write(Bitmap src, File out, int maxSize) {
         Bitmap b = src;
         int w = b.getWidth(), h = b.getHeight();
         int m = Math.max(w, h);
@@ -128,8 +134,7 @@ public final class FrameExtractor {
         }
         try {
             FileOutputStream os = new FileOutputStream(out);
-            b.compress(Bitmap.CompressFormat.JPEG, 92, os);
-            os.close();
+            try { if(!b.compress(Bitmap.CompressFormat.JPEG,92,os))return 0; } finally { os.close(); }
         } catch (Exception e) {
             Log.w(TAG, "write frame failed: " + e.getMessage());
             return 0;

@@ -21,7 +21,7 @@
     state: {
       tab: 'new',
       media: [],
-      quality: 'fast',
+      quality: 'standard', frequency: 2, filter: false,
       projects: [],
       engine: {},
       info: {}
@@ -103,7 +103,7 @@
     var payload = {
       name: (cfg && cfg.name) || defaultName(),
       quality: (cfg && cfg.quality) || st.quality || 'fast',
-      rel: rel
+      frequency: st.frequency, filter: !!st.filter, rel: rel
     };
     if (cfg && cfg.projectId) payload.projectId = cfg.projectId;
 
@@ -128,8 +128,15 @@
       if (json && json.type === 'progress') {
         global.Progress.push(json.data);
         if (Date.now() - App._lastRefresh > 1200) refreshProjects();
+      } else if (json && json.type === 'fallback') {
+        UI.toast('当前无法使用 AR 跟踪，改用普通录像和 SfM');
+        global.Native.captureVideo();
+      } else if (json && json.type === 'scan') {
+        App.state.media = [json.data];
+        render();
+        startJob({rel: json.data.rel});
       } else if (json && json.type === 'media') {
-        App.state.media.push(json.data);
+        App.state.media = [json.data];
         if (App.state.tab !== 'new') App.state.tab = 'new';
         render();
       } else if (json && json.type === 'toast') {
@@ -151,7 +158,9 @@
     var appEl = document.getElementById('app');
     if (bootEl) bootEl.hidden = true;
     if (appEl) appEl.hidden = false;
-    setInterval(refreshProjects, 2500);
+    setInterval(function(){
+      if(!document.hidden && App.state.tab==='gallery')refreshProjects();
+    }, 2500);
     console.log('diandi-gaosi booted; engine=', JSON.stringify(App.state.engine));
   }
 

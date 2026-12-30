@@ -114,7 +114,17 @@ pub(crate) async fn train_stream(
     let mut eval_scene = dataset.eval;
 
     let mut train_duration = Duration::from_secs(0);
-    let mut dataloader = SceneLoader::new(&dataset.train, 42, &device);
+    let full = process_args.load_config.max_resolution;
+    let progressive = cfg!(target_os = "android") && full >= 720;
+    let loader = |cap: u32| {
+        let mut views = dataset.train.views.as_ref().clone();
+        for view in &mut views { view.image.max_resolution = cap; }
+        SceneLoader::new(&Scene::new(views), 42, &device)
+    };
+    let mut dataloader = loader(if progressive { full / 2 } else { full });
+    let mut best = (0.0_f32, 0.0_f32);
+    let mut plateau = 0;
+    let total = process_args.train_config.total_steps;
     let mut trainer = SplatTrainer::new(&process_args.train_config, &device, splats.clone()).await;
 
     log::info!("Start training loop.");
@@ -143,6 +153,8 @@ pub(crate) async fn train_stream(
             break;
         }
 
+        if progressive && iter == total / 8 { dataloader = loader(full * 3 / 4); }
+        if progressive && iter == total / 3 { dataloader = loader(full); }
         let step_time = Instant::now();
 
         let batch = dataloader
@@ -161,7 +173,7 @@ pub(crate) async fn train_stream(
         // We just finished iter 'iter', now starting iter + 1.
         let iter = iter + 1;
         last_iter = iter;
-        let is_last_step = iter == process_args.train_config.total_steps;
+        let mut is_last_step = iter == process_args.train_config.total_steps;
 
         // Add up time from this step.
         train_duration += step_time.elapsed();
@@ -181,17 +193,30 @@ pub(crate) async fn train_stream(
                 eval_scene,
             )
             .await;
-            warner
-                .warn_if_err(res.context(format!("Failed evaluation at iteration {iter}")))
-                .await;
+            if let Ok((p,s)) = res {
+                if iter >= process_args.train_config.growth_stop_iter && p.is_finite() && s.is_finite() {
+                    if (p-best.0).abs() < 0.10 && (s-best.1).abs() < 0.001 {
+                        plateau += 1;
+                    } else {
+                        best = (p,s);
+                        plateau = 0;
+                    }
+                    if plateau >= 3 && iter >= total * 4 / 5 {
+                        is_last_step = true;
+                        log::info!("Validation plateau at {iter}");
+                    }
+                }
+            } else {
+                plateau = 0;
+                warner.warn_if_err(res.map(|_| ()).context("Validation failed")).await;
+            }
         }
 
         if iter % process_config.export_every == 0 || is_last_step {
             emitter.emit(ProcessMessage::ExportStep { iter }).await;
             let res = export_checkpoint(&process_args, process_config, splats.valid(), iter).await;
-            warner
-                .warn_if_err(res.context(format!("Export at iteration {iter} failed")))
-                .await;
+            if is_last_step { res.context("Final export failed")?; }
+            else { warner.warn_if_err(res.context("Checkpoint failed")).await; }
         }
 
         let res = rerun_log(
@@ -221,7 +246,7 @@ pub(crate) async fn train_stream(
         }
 
         // How frequently to update the UI after a training step.
-        const UPDATE_EVERY: u32 = 5;
+        const UPDATE_EVERY: u32 = 40;
         if iter % UPDATE_EVERY == 0 || is_last_step {
             let message = ProcessMessage::TrainStep {
                 splats: Box::new(splats.valid()),
@@ -231,6 +256,7 @@ pub(crate) async fn train_stream(
             };
             emitter.emit(message).await;
         }
+        if is_last_step { break; }
     }
 
     // A 'stop' control file ends the loop early. Still export the splats we
@@ -257,7 +283,7 @@ async fn run_eval(
     splats: Splats<MainBackend>,
     iter: u32,
     eval_scene: &Scene,
-) -> Result<(), anyhow::Error> {
+) -> Result<(f32,f32), anyhow::Error> {
     let mut psnr = 0.0;
     let mut ssim = 0.0;
     let mut count = 0;
@@ -305,7 +331,7 @@ async fn run_eval(
         })
         .await;
 
-    Ok(())
+    Ok((psnr,ssim))
 }
 
 async fn export_checkpoint(

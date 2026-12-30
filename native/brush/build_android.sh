@@ -13,7 +13,7 @@ case "$ABI" in
   *) echo "unknown abi: $ABI" >&2; exit 2 ;;
 esac
 
-ROOT="C:/Users/28928/WorkBuddy/2026-10-11-15-32-41/diandi-gaosi/native"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Intermediate artifacts are ~5G per target; C: runs out of space easily.
 # Set CARGO_TARGET_DIR (e.g. D:/bt2) to build on another drive.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/brush/target}"

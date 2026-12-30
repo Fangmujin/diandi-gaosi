@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Continue"
-$root = "C:\Users\28928\WorkBuddy\2026-10-11-15-32-41\diandi-gaosi"
+$root = Split-Path $PSScriptRoot
 $shell = Join-Path $root "app"
 $build = Join-Path $root "build"
 $sdk = "C:\Users\28928\AppData\Local\Android\Sdk"
@@ -22,7 +22,7 @@ $lines += "-encoding"
 $lines += "UTF-8"
 $lines += "-nowarn"
 $lines += "-classpath"
-$lines += '"' + (Fwd $androidJar) + '"'
+$lines += '"' + (Fwd $androidJar) + ';' + (Fwd "$build\ar\classes.jar") + '"'
 $lines += "-d"
 $lines += '"' + (Fwd (Join-Path $build "classes")) + '"'
 foreach ($f in $javaFiles) { $lines += '"' + (Fwd $f) + '"' }

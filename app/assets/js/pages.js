@@ -3,8 +3,9 @@
   var UI = global.UI, I = global.Icons, esc = UI.esc;
 
   var QUALITY = {
-    fast: { label: '快档', note: '约 20-45 分钟 · 适合单件物体' },
-    fine: { label: '精档', note: '约 1.5-3 小时 · 适合大场景' }
+    fast: { label: '极速', note: '节能预览 · 最多 3000 步' },
+    standard: { label: '标准', note: '日常物体 · 最多 6000 步' },
+    fine: { label: '精细', note: '保留更多细节 · 最多 13000 步' }
   };
 
   /* ---------------- P1 导入页 ---------------- */
@@ -13,17 +14,25 @@
     var html = '';
 
     html += '<div class="page-head">' +
-      '<h1>新建重建</h1>' +
+      '<h1>点点高斯 V2</h1>' +
       '<p>环绕物体匀速走一圈，重建成可交互的高斯模型</p></div>';
 
-    html += '<div class="capture-card">' +
-      '<div class="ring">' + I.svg('camera', 32) + '</div>' +
-      '<p class="lead">拍摄一段环绕视频</p>' +
-      '<p class="sub">镜头匀速移动、物体始终在画面内、光线均匀，60 秒以内即可</p>' +
+    html += '<div class="capture-card" style="padding:12px;margin-bottom:8px">' +
+      '<div class="ring" style="display:none">' + I.svg('camera', 32) + '</div>' +
+      '<p class="lead">围绕主体缓慢移动</p>' +
+      '<p class="sub">实时录制最多 60 秒，结束即重建。无 AR 跟踪时使用相机和 SfM。</p>' +
       '</div>';
 
+    var q = st.quality || 'standard';
+    html += '<div style="margin:16px 0;display:grid;gap:12px"><b>训练档位</b><div class="seg" style="grid-template-columns:repeat(3,1fr);margin:0">' +
+      Object.keys(QUALITY).map(function(k){return '<button data-q="'+k+'" class="'+(k===q?'on':'')+'">'+QUALITY[k].label+'</button>';}).join('') +
+      '</div><div class="seg-note">'+QUALITY[q].note+'</div><b>抽帧频率 · 帧/秒</b><div class="seg" style="grid-template-columns:repeat(5,1fr);margin:0">' +
+      ['0.5','1','1.5','2','3'].map(function(v,i){return '<button data-f="'+i+'" class="'+(st.frequency===i?'on':'')+'">'+v+'</button>';}).join('') +
+      '</div><label><input type="checkbox" id="dedup" '+(st.filter?'checked':'')+'> 筛除模糊帧和相似度超过 75% 的相邻帧</label>' +
+      '<small>仅筛选一次，保留原片。至少需 8 帧，长视频按档位上限均匀取样。</small>'+
+      '<button class="btn btn-primary" data-act="scan">'+I.svg('camera',20)+'实时录制并重建</button></div>';
     html += '<div class="btn-row">' +
-      '<button class="btn btn-primary" data-act="capture">' + I.svg('camera', 20) + '拍摄素材</button>' +
+      '<button class="btn btn-ghost" data-act="capture">' + I.svg('camera', 20) + '普通相机</button>' +
       '<button class="btn btn-ghost" data-act="pick">' + I.svg('images', 20) + '从相册导入</button>' +
       '</div>';
 
@@ -42,10 +51,15 @@
     }
 
     root.innerHTML = html;
+    root.querySelector('#dedup').onchange = function(){ st.filter = this.checked; };
+    root.querySelectorAll('[data-q],[data-f]').forEach(function(b) {
+      b.onclick=function(){if(b.hasAttribute('data-q')) st.quality=b.dataset.q; else st.frequency=+b.dataset.f; global.App.render();};
+    });
     root.querySelectorAll('[data-act]').forEach(function (b) {
       b.onclick = function () {
         var a = b.getAttribute('data-act');
-        if (a === 'capture') global.Native.captureVideo();
+        if (a === 'scan') global.Native.scan(st.frequency);
+        else if (a === 'capture') global.Native.captureVideo();
         else global.Native.pickMedia();
       };
     });
@@ -60,22 +74,9 @@
     var dock = document.getElementById('dock-new');
     if (!media.length) { dock.hidden = true; return; }
     dock.hidden = false;
-    var q = st.quality || 'fast';
-    var totalSec = 0;
-    media.forEach(function (m) { totalSec = Math.max(totalSec, (m.durationMs || 0) / 1000); });
-    var over = totalSec > 60;
     dock.innerHTML = '<div class="dock-inner">' +
-      '<div class="seg">' +
-      '<button data-q="fast" class="' + (q === 'fast' ? 'on' : '') + '">' + QUALITY.fast.label + '</button>' +
-      '<button data-q="fine" class="' + (q === 'fine' ? 'on' : '') + '">' + QUALITY.fine.label + '</button>' +
-      '</div>' +
-      '<p class="seg-note">' + esc(QUALITY[q].note) +
-      (over ? ' · 素材 ' + Math.round(totalSec) + ' 秒，建议控制在 60 秒内' : '') + '</p>' +
       '<button class="btn btn-primary" data-act="start">' + I.svg('play', 20) + '开始重建</button>' +
       '</div>';
-    dock.querySelectorAll('[data-q]').forEach(function (b) {
-      b.onclick = function () { st.quality = b.getAttribute('data-q'); global.App.render(); };
-    });
     dock.querySelector('[data-act="start"]').onclick = function () {
       global.App.startJob();
     };
@@ -256,11 +257,13 @@
       row('版本', 'v' + esc(info.version || '0.1')) +
       '</div>';
 
-    html += '<div class="section-title">双档参数</div>';
+    html += '<div class="section-title">训练参数</div>';
     html += '<div class="kv-list">' +
-      row('快档', info.paramsFast ? (info.paramsFast.frames + ' 帧 · ' +
+      row('极速', info.paramsFast ? (info.paramsFast.frames + ' 帧 · ' +
         info.paramsFast.maxResolution + 'px · ' + info.paramsFast.totalSteps + ' 步') : '—') +
-      row('精档', info.paramsFine ? (info.paramsFine.frames + ' 帧 · ' +
+      row('标准', info.paramsStandard ? (info.paramsStandard.frames + ' 帧 · ' +
+        info.paramsStandard.maxResolution + 'px · ' + info.paramsStandard.totalSteps + ' 步') : '—') +
+      row('精细', info.paramsFine ? (info.paramsFine.frames + ' 帧 · ' +
         info.paramsFine.maxResolution + 'px · ' + info.paramsFine.totalSteps + ' 步') : '—') +
       '</div>';
 
