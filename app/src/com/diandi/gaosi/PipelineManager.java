@@ -454,7 +454,7 @@ public final class PipelineManager {
         this.params = paramsFor(quality);
     }
 
-    private boolean filter;
+    private boolean filter, live, previewOnly, previewFallback;
     private final JSONObject metrics = new JSONObject();
     private long mark;
     private int registeredViews;
@@ -464,7 +464,9 @@ public final class PipelineManager {
     private volatile int peakThermal=-1;
     private long lastUi;
     private int lastUiStage=-1;
-    void configure(int rate, boolean enabled) {
+    void configure(int rate, boolean enabled, boolean useLive, boolean preview) {
+        previewOnly = useLive && preview;
+        live=useLive;
         params.frameSpacingSec=V2.interval(rate);
         filter=enabled;
     }
@@ -604,6 +606,24 @@ public final class PipelineManager {
             }
             if (cancelRequested) throw cancelEx();
 
+            metrics.put("live_requested",live);
+            if (live) {
+                setStage(1,1,"验证多视角深度");
+                try {
+                    LiveWorker.drain(scan);
+                    fuseDepth(datasetDir, scan, direct);
+                } catch (Exception unavailable) {
+                    if (cancelRequested) throw cancelEx();
+                    Log.w(TAG, "depth fallback", unavailable);
+                    logLine("深度融合不可用，保留原始点云");
+                } finally {
+                    new File(scan,"live.bin").delete();
+                    new File(sparse0,"points3D.bin.live").delete();
+                }
+                timer("depth");
+                if (cancelRequested) throw cancelEx();
+            }
+
             // --- 5 训练 ---
             File train = EngineProbe.trainBin(ctx);
             if (!EngineProbe.ready(train)) {
@@ -615,7 +635,25 @@ public final class PipelineManager {
             File ply = new File(pdir, "final.ply");
             File pending=new File(pdir,"pending.ply");
             if(pending.exists() && !pending.delete()) throw new java.io.IOException("旧临时文件无法清理");
-            long splats = runTrain(train,datasetDir,pending);
+            long splats;
+            if (previewOnly) {
+                splats = usePreview(datasetDir, pending);
+            } else {
+                try {
+                    splats = runTrain(train,datasetDir,pending);
+                } catch (StageError failure) {
+                    if (cancelRequested) throw cancelEx();
+                    if (!live || !("gpu".equals(failure.kind) || metrics.optInt("train_exit") == 139)
+                            || !metrics.has("depth")) throw failure;
+                    try {
+                        splats = usePreview(datasetDir,pending);
+                    } catch (Exception invalid) { throw failure; }
+                    previewFallback = true;
+                    metrics.put("training_error", failure.getMessage());
+                    logLine("训练中断，保留未训练的融合预览");
+                }
+            }
+            metrics.put("preview_only",previewOnly || previewFallback);
             timer("train_and_write");
             if (cancelRequested) throw cancelEx();
             finishStage(4, 1.0);
@@ -633,7 +671,8 @@ public final class PipelineManager {
             if (m == null) m = new JSONObject();
             m.put("status", "done");
             m.put("progress", 100);
-            m.put("stage", "已完成");
+            m.put("stage", previewOnly || previewFallback ? "未训练预览" : "已完成");
+            m.put("preview",previewOnly || previewFallback);
             m.put("splats", splats);
             m.put("bytes", ply.length());
             m.put("frames", n);
@@ -681,6 +720,40 @@ public final class PipelineManager {
         new File(projectDir(),"pending.ply").delete();
         ProjectStore.cleanIntermediates(ctx,projectId);
         if (err != null) Log.w(TAG, "pipeline ended with: " + err.getMessage());
+    }
+
+    private long usePreview(File dataset, File pending) throws Exception {
+        JSONObject depth = metrics.optJSONObject("depth");
+        long count = depth == null ? 0 : depth.optLong("preview",0);
+        File model = new File(dataset,"preview.bin");
+        if (!V2.complete(model,count) || !model.renameTo(pending))
+            throw new StageError("train","预览不可用","请等待设备降温，或增加具有视差的画面后重试。",true);
+        return count;
+    }
+
+    private void fuseDepth(File dataset, File scan, boolean direct) throws Exception {
+        File bin = new File(EngineProbe.libDir(ctx), "liblive.so");
+        android.os.PowerManager power = (android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
+        if (!EngineProbe.ready(bin) || LiveWorker.hot(power) || memoryMB() < 384) {
+            logLine("深度融合跳过，保留原始点云");
+            return;
+        }
+        String[] args = direct
+                ? new String[]{bin.getAbsolutePath(), "--merge", new File(scan,"live.bin").getPath()}
+                : new String[]{bin.getAbsolutePath(), "--merge"};
+        final JSONObject[] result = {null};
+        int code = exec(bin, args, dataset, new LineSink() {
+            public void onJson(JSONObject line) { result[0]=line; }
+            public void onText(String line) { logLine(line); }
+        });
+        if (code != 0 || result[0] == null) {
+            logLine("深度融合未完成，继续原管线");
+            return;
+        }
+        JSONObject stats = result[0];
+        metrics.put("depth", stats);
+        logLine((stats.optBoolean("cache") ? "复用实时结果" : "按保留帧计算深度")
+                + " · 新增 " + stats.optInt("added") + " 个种子点");
     }
 
     // ---------- SfM ----------
@@ -855,6 +928,7 @@ public final class PipelineManager {
             }
         });
 
+        metrics.put("train_exit",code);
         // 缺图是"优雅降级"而不是失败：引擎实测 44 帧里坏 2 张照样 Loaded 42 views、EXIT=0。
         // 所以这里只提示、不拦下——拦下的判据只看视角数（looksLikeDatasetUnready）。
         if (fail[0] == null && !looksLikeDatasetUnready(null, stderrTail())) {
@@ -1002,6 +1076,21 @@ public final class PipelineManager {
         Process p = pb.start();
         running=p;
         if(cancelRequested)p.destroy();
+        if (bin.getName().equals("liblive.so")) {
+            Thread deadline = new Thread(() -> {
+                android.os.PowerManager pm = (android.os.PowerManager)ctx.getSystemService(Context.POWER_SERVICE);
+                long end = android.os.SystemClock.elapsedRealtime() + 12000;
+                while (running == p) {
+                    if (LiveWorker.hot(pm) || android.os.SystemClock.elapsedRealtime() >= end) {
+                        p.destroy();
+                        break;
+                    }
+                    try { Thread.sleep(300); } catch (InterruptedException stop) { break; }
+                }
+            }, "depth-budget");
+            deadline.setDaemon(true);
+            deadline.start();
+        }
         if (bin.getName().equals(TRAIN_CMD_NAME) && android.os.Build.VERSION.SDK_INT>=29) {
             Thread guard=new Thread(()->monitor(p),"training-thermal");
             guard.setDaemon(true);
@@ -1114,7 +1203,7 @@ public final class PipelineManager {
     private void writeControl(String name) {
         try {
             File f = new File(projectDir(), name);
-            java.nio.file.Files.write(f.toPath(), new byte[]{49});
+            FileIO.write(f, new byte[]{49});
             logLine("control: " + name);
         } catch (Exception ignored) {
         }
@@ -1152,7 +1241,7 @@ public final class PipelineManager {
 
     private void finishStage(int i, double f) {
         stageIndex = Math.min(STAGE_KEYS.length - 1, i + 1);
-        stageFrac = 0.0;
+        stageFrac = i == STAGE_KEYS.length - 1 ? f : 0.0;
         lastDetail = "";
         publish(null, null, null, null, false);
     }
@@ -1194,6 +1283,8 @@ public final class PipelineManager {
             o.put("projectName", projectName);
             o.put("quality", quality);
             o.put("cooling",thermalHold);
+            o.put("preview",previewOnly || previewFallback);
+            o.put("previewFallback",previewFallback);
             o.put("state", state == null ? (failed ? "failed" : "running") : state);
             o.put("stageIndex", stageIndex);
             o.put("elapsedMs", System.currentTimeMillis() - t0);
@@ -1224,10 +1315,10 @@ public final class PipelineManager {
             for (int i = 0; i < STAGE_KEYS.length; i++) {
                 JSONObject s = new JSONObject();
                 s.put("key", STAGE_KEYS[i]);
-                s.put("name", STAGE_NAMES[i]);
+                s.put("name", i==4 && (previewOnly || previewFallback) ? "生成未训练预览" : STAGE_NAMES[i]);
                 String st;
                 if (failed && STAGE_KEYS[i].equals(failStage)) st = "failed";
-                else if (i < stageIndex) st = "done";
+                else if (i < stageIndex || "done".equals(state)) st = "done";
                 else if (i == stageIndex && !failed) st = "running";
                 else st = "pending";
                 s.put("status", st);
@@ -1301,8 +1392,7 @@ public final class PipelineManager {
         java.util.Arrays.sort(fs);
         File cover = new File(projectDir(), "cover.jpg");
         try {
-            java.nio.file.Files.copy(fs[fs.length / 2].toPath(), cover.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            FileIO.write(cover, FileIO.read(fs[fs.length / 2]));
         } catch (Exception ignored) {
         }
     }

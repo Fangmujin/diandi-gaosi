@@ -31,7 +31,7 @@ public final class Bridge {
     public String appInfo() {
         JSONObject o = EngineProbe.status(act);
         try {
-            o.put("version", "2.0");
+            o.put("version", "2.1");
             o.put("filesDir", act.getFilesDir().getAbsolutePath());
             o.put("port", act.httpPort());
             o.put("paramsFast", PipelineManager.paramsFor("fast").toJson());
@@ -69,13 +69,13 @@ public final class Bridge {
     }
 
     @JavascriptInterface
-    public void scan(int frequency) {
+    public void scan(int frequency, boolean live) {
         if(PipelineService.busy()){
             act.pushEvent("{\"type\":\"toast\",\"message\":\"请等待当前重建完成\"}");
             return;
         }
         act.runOnUiThread(() -> act.startActivityForResult(
-            new Intent(act, ScanActivity.class).putExtra("frequency", frequency), 907));
+            new Intent(act, ScanActivity.class).putExtra("frequency", frequency).putExtra("live", live), 907));
     }
 
     @JavascriptInterface
@@ -157,6 +157,8 @@ public final class Bridge {
             i.putExtra(PipelineService.EXTRA_PROJECT_ID, id);
             i.putExtra(PipelineService.EXTRA_PROJECT_NAME, name);
             i.putExtra("frequency", c.optInt("frequency", 2));
+            i.putExtra("preview", c.optBoolean("preview", false));
+            i.putExtra("live", c.optBoolean("live", false));
             i.putExtra("filter", c.optBoolean("filter", false));
             i.putExtra(PipelineService.EXTRA_QUALITY, quality);
             i.putExtra(PipelineService.EXTRA_SOURCE, Uri.fromFile(f).toString());

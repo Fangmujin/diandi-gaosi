@@ -26,6 +26,8 @@ public final class ScanActivity extends Activity implements GLSurfaceView.Render
     private Session session;
     private SensorManager sensors;
     private Anchor origin;
+    private LiveWorker live;
+    private ImageView splats;
     private File video,dir;
     private volatile float heading=Float.NaN;
     private float[] gravity,magnetic;
@@ -79,6 +81,7 @@ public final class ScanActivity extends Activity implements GLSurfaceView.Render
                 Sensor fallback=sensors.getDefaultSensor(type);
                 if(fallback!=null)sensors.registerListener(this,fallback,SensorManager.SENSOR_DELAY_UI);
             }
+            if(getIntent().getBooleanExtra("live",false))live=new LiveWorker(this,dir);
             FrameLayout screen=new FrameLayout(this);
             preview=new GLSurfaceView(this);
             preview.setEGLContextClientVersion(2);
@@ -91,6 +94,21 @@ public final class ScanActivity extends Activity implements GLSurfaceView.Render
             info.setGravity(Gravity.CENTER);
             info.setPadding(16,36,16,36);
             screen.addView(info,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+            if(live!=null){
+                splats=new ImageView(this);
+                splats.setContentDescription("高斯融合预览");
+                splats.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                try{
+                    android.hardware.camera2.CameraManager mgr=(android.hardware.camera2.CameraManager)getSystemService(CAMERA_SERVICE);
+                    Integer angle=mgr.getCameraCharacteristics(chosen.getCameraId())
+                        .get(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION);
+                    if(angle!=null)splats.setRotation(angle-getWindowManager().getDefaultDisplay().getRotation()*90);
+                }catch(Exception ignored){}
+                int side=Math.round(132*getResources().getDisplayMetrics().density);
+                FrameLayout.LayoutParams inset=new FrameLayout.LayoutParams(side,side,Gravity.TOP|Gravity.END);
+                inset.setMargins(0,Math.round(100*getResources().getDisplayMetrics().density),16,0);
+                screen.addView(splats,inset);
+            }
             Button stop=new Button(this);
             stop.setText("结束录制并重建");
             stop.setOnClickListener(v->finishScan(true,false));
@@ -159,13 +177,17 @@ public final class ScanActivity extends Activity implements GLSurfaceView.Render
             boolean tracked=cam.getTrackingState()==TrackingState.TRACKING;
             if(tracked && origin==null)origin=session.createAnchor(cam.getPose());
             tracked=tracked && origin.getTrackingState()==TrackingState.TRACKING;
-            if(!tracked && count>0 && !new File(dir,"lost").exists())new File(dir,"lost").createNewFile();
+            if(!tracked && count>0 && !new File(dir,"lost").exists()){
+                new File(dir,"lost").createNewFile();
+                if(live!=null){live.finish(false);live=null;}
+            }
             if(tracked && frame.getTimestamp()>=next){
                 try(Image image=frame.acquireCameraImage()){
                     if(Math.abs(image.getTimestamp()-frame.getTimestamp())>20000000L)throw new NotYetAvailableException();
                     File jpeg=new File(dir,String.format(Locale.ROOT,"frame_%04d.jpg",count));
                     V2.jpeg(image,jpeg);
                     ScanData.save(dir,jpeg,frame,origin,heading);
+                    if(live!=null)live.offer(jpeg);
                     if(next==0)next=frame.getTimestamp();
                     do {next+=interval;}while(next<=frame.getTimestamp());
                     count++;
@@ -175,8 +197,13 @@ public final class ScanActivity extends Activity implements GLSurfaceView.Render
             if(now-ui>=300){
                 ui=now;
                 String line=(now-start)/1000+" 秒  ·  "+count+" 帧  ·  "+
-                    (tracked?"跟踪中":"缓慢移动以恢复跟踪")+(Float.isNaN(heading)?"":"  "+Math.round(heading)+"°");
-                runOnUiThread(()->info.setText(line));
+                    (tracked?"跟踪中":"缓慢移动以恢复跟踪")+(Float.isNaN(heading)?"":"  "+Math.round(heading)+"°")+
+                    (live==null?"":"\n"+live.status());
+                android.graphics.Bitmap image=live==null?null:live.thumbnail();
+                runOnUiThread(()->{
+                    info.setText(line);
+                    if(splats!=null)splats.setImageBitmap(image);
+                });
             }
         } catch(Exception failure){
             android.util.Log.w("Scan","capture",failure);
@@ -188,6 +215,7 @@ public final class ScanActivity extends Activity implements GLSurfaceView.Render
         if(stopped)return;
         stopped=true;
         if(preview!=null)preview.onPause();
+        if(live!=null)live.finish(keep);
         if(sensors!=null)sensors.unregisterListener(this);
         if(session!=null){
             try{session.stopRecording();}catch(Exception ignored){}

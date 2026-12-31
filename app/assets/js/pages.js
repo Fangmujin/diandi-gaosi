@@ -14,7 +14,7 @@
     var html = '';
 
     html += '<div class="page-head">' +
-      '<h1>点点高斯 V2</h1>' +
+      '<h1>点点高斯 V2.1</h1>' +
       '<p>环绕物体匀速走一圈，重建成可交互的高斯模型</p></div>';
 
     html += '<div class="capture-card" style="padding:12px;margin-bottom:8px">' +
@@ -30,6 +30,9 @@
       ['0.5','1','1.5','2','3'].map(function(v,i){return '<button data-f="'+i+'" class="'+(st.frequency===i?'on':'')+'">'+v+'</button>';}).join('') +
       '</div><label><input type="checkbox" id="dedup" '+(st.filter?'checked':'')+'> 筛除模糊帧和相似度超过 75% 的相邻帧</label>' +
       '<small>仅筛选一次，保留原片。至少需 8 帧，长视频按档位上限均匀取样。</small>'+
+      '<label><input type="checkbox" id="liveDepth" '+(st.live?'checked':'')+'> 实时深度融合 · 实验</label>'+
+      '<small>AR 边录边算，其他素材定位后补算。温度偏高时暂停。</small>'+
+      (st.live?'<label><input type="checkbox" id="onlyPreview" '+(st.preview?'checked':'')+'> 仅导出预览 PLY，跳过 GPU 训练</label><small>预览细节较少，深度不足时只显示稀疏点。完整画质请保留训练。</small>':'')+
       '<button class="btn btn-primary" data-act="scan">'+I.svg('camera',20)+'实时录制并重建</button></div>';
     html += '<div class="btn-row">' +
       '<button class="btn btn-ghost" data-act="capture">' + I.svg('camera', 20) + '普通相机</button>' +
@@ -51,6 +54,8 @@
     }
 
     root.innerHTML = html;
+    root.querySelector('#liveDepth').onchange = function(){ st.live = this.checked; global.App.render(); };
+    if(st.live) root.querySelector('#onlyPreview').onchange = function(){ st.preview = this.checked; };
     root.querySelector('#dedup').onchange = function(){ st.filter = this.checked; };
     root.querySelectorAll('[data-q],[data-f]').forEach(function(b) {
       b.onclick=function(){if(b.hasAttribute('data-q')) st.quality=b.dataset.q; else st.frequency=+b.dataset.f; global.App.render();};
@@ -58,7 +63,7 @@
     root.querySelectorAll('[data-act]').forEach(function (b) {
       b.onclick = function () {
         var a = b.getAttribute('data-act');
-        if (a === 'scan') global.Native.scan(st.frequency);
+        if (a === 'scan') global.Native.scan(st.frequency,st.live);
         else if (a === 'capture') global.Native.captureVideo();
         else global.Native.pickMedia();
       };
@@ -102,7 +107,7 @@
       var status = p.status || 'running';
       var badge;
       if (status === 'done') {
-        badge = '<span class="badge ok">' + I.svg('check', 10) + '已完成</span>';
+        badge = '<span class="badge ok">' + I.svg('check', 10) + (p.preview?'预览':'已完成') + '</span>';
       } else if (status === 'failed') {
         badge = '<span class="badge err">' + I.svg('alert-triangle', 10) + '失败</span>';
       } else {

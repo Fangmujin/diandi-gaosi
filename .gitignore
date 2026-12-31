@@ -5,6 +5,8 @@ native/sfm/build-arm64-v8a/
 native/hostrun/
 native/hostrun2/
 dist/
+!app/assets/runtime/dist/
+!app/assets/runtime/dist/*
 
 # build/ 里同时有「构建脚本源码」和「APK 产物」，只排产物、保留脚本
 build/ar/

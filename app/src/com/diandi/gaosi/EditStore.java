@@ -144,7 +144,7 @@ public final class EditStore {
         File tmp = new File(edits, "." + MASK_PREFIX + revision + MASK_SUFFIX + ".tmp");
         File dst = new File(edits, MASK_PREFIX + revision + MASK_SUFFIX);
         try {
-            java.nio.file.Files.write(tmp.toPath(), file);
+            FileIO.write(tmp, file);
         } catch (IOException e) {
             Log.w(TAG, "writeMask: 写临时文件失败 " + e.getMessage());
             return false;
@@ -385,7 +385,7 @@ public final class EditStore {
         if (f == null || !f.isFile()) return null;
         byte[] all;
         try {
-            all = java.nio.file.Files.readAllBytes(f.toPath());
+            all = FileIO.read(f);
         } catch (IOException e) {
             Log.w(TAG, "readMaskFile: 读取失败 " + f + " " + e.getMessage());
             return null;

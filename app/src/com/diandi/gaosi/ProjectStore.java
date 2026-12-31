@@ -85,8 +85,17 @@ public final class ProjectStore {
         File f = idxFile(c);
         if (!f.exists()) return new JSONArray();
         try {
-            byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
-            return new JSONArray(new String(b, StandardCharsets.UTF_8));
+            byte[] b = FileIO.read(f);
+            JSONArray saved = new JSONArray(new String(b, StandardCharsets.UTF_8));
+            // V2 appended the initial record twice. Updates always modify
+            // the first record, so later copies can be stale "running" rows.
+            JSONArray unique = new JSONArray();
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < saved.length(); i++) {
+                JSONObject row = saved.optJSONObject(i);
+                if (row != null && seen.add(row.optString("id"))) unique.put(row);
+            }
+            return unique;
         } catch (Exception e) {
             return new JSONArray();
         }
@@ -94,7 +103,7 @@ public final class ProjectStore {
 
     private static synchronized void writeIndex(Context c, JSONArray arr) {
         try {
-            java.nio.file.Files.write(idxFile(c).toPath(),
+            FileIO.write(idxFile(c),
                     arr.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
@@ -122,10 +131,6 @@ public final class ProjectStore {
         } catch (Exception ignored) {
         }
         writeMeta(c, id, meta);
-
-        JSONArray arr = readIndex(c);
-        arr.put(meta);
-        writeIndex(c, arr);
         return meta;
     }
 
@@ -143,6 +148,8 @@ public final class ProjectStore {
             m.put("bytes", 0);
             m.put("frames", 0);
             m.remove("error");
+            m.remove("metrics");
+            m.remove("preview");
         } catch (Exception ignored) {
         }
         File d = dir(c, id);
@@ -160,7 +167,7 @@ public final class ProjectStore {
     public static synchronized void writeMeta(Context c, String id, JSONObject meta) {
         if (!isSafeId(id)) return;
         try {
-            java.nio.file.Files.write(new File(dir(c, id), "meta.json").toPath(),
+            FileIO.write(new File(dir(c, id), "meta.json"),
                     meta.toString().getBytes(StandardCharsets.UTF_8));
             // 同步进索引
             JSONArray arr = readIndex(c);
@@ -184,7 +191,7 @@ public final class ProjectStore {
         File f = new File(d, "meta.json");
         if (!f.exists()) return null;
         try {
-            return new JSONObject(new String(java.nio.file.Files.readAllBytes(f.toPath()),
+            return new JSONObject(new String(FileIO.read(f),
                     StandardCharsets.UTF_8));
         } catch (Exception e) {
             return null;

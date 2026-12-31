@@ -45,7 +45,7 @@
 
   global.Native = {
     available: has,
-    scan: function(rate){ return v('scan',rate); },
+    scan: function(rate,live){ if(has) global.Diandi.scan(rate,!!live); },
     engineStatus: function () { return j('engineStatus') || {}; },
     appInfo: function () { return j('appInfo') || {}; },
     listProjects: function () { return j('listProjects') || []; },

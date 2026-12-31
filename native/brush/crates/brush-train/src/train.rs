@@ -387,7 +387,27 @@ impl SplatTrainer {
             let faint = splats.raw_opacity.val().inner().lower_elem(inverse_sigmoid(0.12));
             let rare = refiner.weight_counts.clone().lower_elem(self.config.refine_every as f32 * 0.08);
             let quiet = refiner.above_threshold(self.config.growth_grad_threshold).bool_not();
-            let fog = huge.bool_and(faint).bool_and(rare).bool_and(quiet);
+            let mut fog = huge.bool_and(faint).bool_and(rare).bool_and(quiet);
+            // InstantGS opacity removal score. Reuse Adam's second moment
+            // once, protecting important translucent surfaces even if rare.
+            let key = splats.raw_opacity.id;
+            if let Some(slot) = record.remove(&key) {
+                let state: AdamState<_, 1> = slot.into_state();
+                let second = state.momentum.as_ref().map(|m| m.moment_2.clone());
+                record.insert(key, AdaptorRecord::from_state(state));
+                if let Some(v) = second {
+                    let inv = (splats.opacities().inner().neg() + 1.0).clamp_min(1e-4);
+                    let importance = v * 0.5 / (inv.clone() * inv);
+                    if let Ok(mut scores) = importance.clone().into_data_async().await.into_vec::<f32>() {
+                        scores.retain(|x| x.is_finite() && *x > 0.0);
+                        if scores.len() >= 32 {
+                            let rank = scores.len() / 5;
+                            let limit = *scores.select_nth_unstable_by(rank, f32::total_cmp).1;
+                            fog = fog.bool_and(importance.lower_equal_elem(limit));
+                        }
+                    }
+                }
+            }
             let count = fog.clone().int().sum().into_scalar_async().await as u32;
             if count <= splats.num_splats() / 20 {
                 prune_mask = prune_mask.bool_or(fog);

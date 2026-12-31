@@ -87,7 +87,7 @@ foreach ($a in $abis) {
     if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
     Write-Host "== [7/7] sign =="
-    $tmpApk = Join-Path $out ("diandi-gaosi-v2.0-" + $a + ".apk")
+    $tmpApk = Join-Path $out ("diandi-gaosi-v2.1-" + $a + ".apk")
     & (Join-Path $javaHome "bin\java.exe") -jar (Join-Path $bt "lib\apksigner.jar") sign --ks $ks --ks-key-alias hellosplat --ks-pass pass:hellosplat --key-pass pass:hellosplat `
         --out $tmpApk "$build\aligned.apk" 2>&1 | Out-Host
     if ($LASTEXITCODE) { throw "signing failed" }

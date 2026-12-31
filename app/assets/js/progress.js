@@ -145,7 +145,7 @@
 
     if (state === 'done') {
       html += '<div class="err-box" style="background:var(--success-dim);border-color:var(--success)">' +
-        '<div class="eh" style="color:var(--success)">' + I.svg('check', 18) + '<span>重建完成</span></div>' +
+        '<div class="eh" style="color:var(--success)">' + I.svg('check', 18) + '<span>' + (d.preview ? (d.previewFallback ? '训练中断，已保留未训练预览' : '已生成预览，未运行 GPU 训练') : '重建完成') + '</span></div>' +
         '<button class="btn btn-primary" data-act="view" style="margin-top:8px">' +
         I.svg('box', 20) + '查看模型</button></div>';
     }

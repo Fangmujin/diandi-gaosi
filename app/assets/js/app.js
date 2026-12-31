@@ -21,7 +21,7 @@
     state: {
       tab: 'new',
       media: [],
-      quality: 'standard', frequency: 2, filter: false,
+      quality: 'standard', frequency: 2, filter: false, live: false, preview: false,
       projects: [],
       engine: {},
       info: {}
@@ -103,7 +103,7 @@
     var payload = {
       name: (cfg && cfg.name) || defaultName(),
       quality: (cfg && cfg.quality) || st.quality || 'fast',
-      frequency: st.frequency, filter: !!st.filter, rel: rel
+      frequency: st.frequency, filter: !!st.filter, live: !!st.live, preview: !!st.live && !!st.preview, rel: rel
     };
     if (cfg && cfg.projectId) payload.projectId = cfg.projectId;
 

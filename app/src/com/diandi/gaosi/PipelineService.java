@@ -102,7 +102,7 @@ public class PipelineService extends Service {
         }
 
         final PipelineManager mgr = new PipelineManager(this, projectId, projectName, quality, source);
-        mgr.configure(intent.getIntExtra("frequency", 2), intent.getBooleanExtra("filter", false));
+        mgr.configure(intent.getIntExtra("frequency", 2), intent.getBooleanExtra("filter", false), intent.getBooleanExtra("live", false), intent.getBooleanExtra("preview", false));
         current = mgr;
         worker = new Thread(new Runnable() {
             @Override

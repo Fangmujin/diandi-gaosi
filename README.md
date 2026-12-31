@@ -1,8 +1,10 @@
-# 点点高斯 V2 · Android ARM64
+# 点点高斯 V2.1 · Android ARM64
 
-[下载安装包](https://github.com/Fangmujin/diandi-gaosi/releases/download/v2.0.0/diandi-gaosi-v2.0-arm64-v8a.apk) · [使用、验证记录和已知限制](docs/V2.md)
+[下载安装包](https://github.com/Fangmujin/diandi-gaosi/releases/download/v2.1.0/diandi-gaosi-v2.1-arm64-v8a.apk) · [使用、验证记录和已知限制](docs/V2.1.md) · [V2.0 记录](docs/V2.md)
 
-当前是预发布版，模拟器已测安装、录制、抽帧及相机重建。模拟器 Vulkan 训练退出 139，尚未验证完整真机训练和最终画质。
+在新建页勾选「实时深度融合 · 实验」。ARCore 录制期间会显示局部高斯投影，普通相机与导入视频会在 SfM 后补算。需要省时预览时可勾选「仅导出预览 PLY」，图库会将未训练模型标为「预览」。
+
+当前是预发布版。模拟器 Vulkan 训练发生段错误，尚未验证完整真机训练、持续功耗和最终画质。
 
 ## 构建 V2
 
